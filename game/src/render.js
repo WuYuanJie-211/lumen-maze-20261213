@@ -14,15 +14,22 @@ export const SCREEN_WIN = 'win';
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 
-/** Board geometry for a maze: cell size and the board's top-left corner, centred. */
+/**
+ * Board geometry for a maze: cell size and the board's top-left corner, centred.
+ * Cells stretch wider than tall so the board fills the frame width instead of
+ * floating in black side margins — the maze stays big and readable at thumbnail size.
+ */
 export function boardGeometry(maze) {
   const availW = SCREEN.width - LAYOUT.mazeMargin * 2;
   const availH = SCREEN.height - LAYOUT.hudTop - LAYOUT.hudBottom - LAYOUT.mazeMargin * 2;
-  const cell = Math.floor(Math.min(availW / maze.cols, availH / maze.rows));
-  const width = cell * maze.cols;
-  const height = cell * maze.rows;
+  const cellW = Math.floor(availW / maze.cols);
+  const cellH = Math.floor(availH / maze.rows);
+  const width = cellW * maze.cols;
+  const height = cellH * maze.rows;
   return {
-    cell,
+    cellW,
+    cellH,
+    cell: Math.min(cellW, cellH), // round shapes (player, dots) size off the short side
     x: Math.round((SCREEN.width - width) / 2),
     y: Math.round(LAYOUT.hudTop + (SCREEN.height - LAYOUT.hudTop - LAYOUT.hudBottom - height) / 2),
     width,
@@ -33,8 +40,8 @@ export function boardGeometry(maze) {
 /** The maze cell under a logical canvas point, or null outside the board. */
 export function cellAt(maze, px, py) {
   const g = boardGeometry(maze);
-  const cx = Math.floor((px - g.x) / g.cell);
-  const cy = Math.floor((py - g.y) / g.cell);
+  const cx = Math.floor((px - g.x) / g.cellW);
+  const cy = Math.floor((py - g.y) / g.cellH);
   if (cx < 0 || cy < 0 || cx >= maze.cols || cy >= maze.rows) return null;
   return { x: cx, y: cy };
 }
@@ -69,30 +76,41 @@ function drawMaze(ctx, world, now) {
   const g = boardGeometry(maze);
   const pos = world.pos;
 
-  // Board backdrop.
+  // Board backdrop with a bright footprint outline, so the maze's full extent reads
+  // against the page background even before a single corridor is explored.
   ctx.fillStyle = COLORS.floorDark;
   ctx.fillRect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
+  ctx.strokeStyle = COLORS.boardEdge;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
 
   // Floors: lit near the lantern, etched teal where explored, dark elsewhere.
+  // Unexplored cells get a faint centre dot so the dark board still separates
+  // from the black page around it.
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
-      const px = g.x + x * g.cell;
-      const py = g.y + y * g.cell;
+      const px = g.x + x * g.cellW;
+      const py = g.y + y * g.cellH;
       const dist = Math.hypot(x - pos.x, y - pos.y);
       if (dist <= LANTERN_RADIUS) {
         const t = 1 - dist / LANTERN_RADIUS;
         ctx.fillStyle = t > 0.55 ? COLORS.floorLit : COLORS.floorSeen;
-        ctx.fillRect(px, py, g.cell, g.cell);
+        ctx.fillRect(px, py, g.cellW, g.cellH);
       } else if (world.isExplored(x, y)) {
         ctx.fillStyle = COLORS.floorSeen;
-        ctx.fillRect(px, py, g.cell, g.cell);
+        ctx.fillRect(px, py, g.cellW, g.cellH);
+      } else {
+        ctx.fillStyle = 'rgba(160,180,230,0.10)';
+        ctx.beginPath();
+        ctx.arc(px + g.cellW / 2, py + g.cellH / 2, 2, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
 
   // Exit beacon: a soft magenta glow that bleeds through unexplored dark.
-  const ex = g.x + (maze.exit.x + 0.5) * g.cell;
-  const ey = g.y + (maze.exit.y + 0.5) * g.cell;
+  const ex = g.x + (maze.exit.x + 0.5) * g.cellW;
+  const ey = g.y + (maze.exit.y + 0.5) * g.cellH;
   const beacon = ctx.createRadialGradient(ex, ey, 2, ex, ey, BEACON_RADIUS * g.cell);
   beacon.addColorStop(0, 'rgba(255,45,122,0.35)');
   beacon.addColorStop(1, 'rgba(255,45,122,0)');
@@ -104,15 +122,15 @@ function drawMaze(ctx, world, now) {
     const alpha = 0.12 + (0.5 * (i + 1)) / world.trail.length;
     ctx.fillStyle = `rgba(255,184,0,${alpha.toFixed(3)})`;
     ctx.beginPath();
-    ctx.arc(g.x + (cell.x + 0.5) * g.cell, g.y + (cell.y + 0.5) * g.cell, Math.max(2, g.cell * 0.09), 0, Math.PI * 2);
+    ctx.arc(g.x + (cell.x + 0.5) * g.cellW, g.y + (cell.y + 0.5) * g.cellH, Math.max(2, g.cell * 0.09), 0, Math.PI * 2);
     ctx.fill();
   });
 
   // Embers: gold diamonds, pulsing, only where the map is known.
   for (const ember of world.embers) {
     if (ember.taken || !world.isExplored(ember.x, ember.y)) continue;
-    const cx = g.x + (ember.x + 0.5) * g.cell;
-    const cy = g.y + (ember.y + 0.5) * g.cell;
+    const cx = g.x + (ember.x + 0.5) * g.cellW;
+    const cy = g.y + (ember.y + 0.5) * g.cellH;
     const r = g.cell * (0.2 + 0.04 * Math.sin(now * 4 + ember.x));
     ctx.fillStyle = COLORS.ember;
     ctx.beginPath();
@@ -124,9 +142,11 @@ function drawMaze(ctx, world, now) {
     ctx.fill();
   }
 
-  // Walls: thick slate lines with a lighter top edge, drawn where the map is known
-  // (explored or lit) so the dark stays dark. Explored-but-unlit walls sit dimmer than
-  // lit ones, so the lantern pool reads as the bright heart of the board.
+  // Walls: thick pale lines with a near-white core, drawn where the map is known
+  // (explored or lit) so the dark stays dark. The wall colour is far lighter than
+  // the corridor fill, so channels stay separate even at thumbnail size.
+  // Explored-but-unlit walls sit dimmer than lit ones, so the lantern pool reads
+  // as the bright heart of the board.
   ctx.lineCap = 'square';
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
@@ -134,56 +154,68 @@ function drawMaze(ctx, world, now) {
       if (dist > LANTERN_RADIUS && !world.isExplored(x, y)) continue;
       const lit = dist <= LANTERN_RADIUS;
       const walls = maze.walls[y * maze.cols + x];
-      const px = g.x + x * g.cell;
-      const py = g.y + y * g.cell;
+      const px = g.x + x * g.cellW;
+      const py = g.y + y * g.cellH;
       const draw = (x1, y1, x2, y2) => {
-        ctx.globalAlpha = lit ? 1 : 0.55;
+        ctx.globalAlpha = lit ? 1 : 0.7;
         ctx.strokeStyle = COLORS.wall;
-        ctx.lineWidth = Math.max(3, g.cell * 0.14);
+        ctx.lineWidth = Math.max(4, g.cell * 0.18);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
         ctx.strokeStyle = COLORS.wallTop;
-        ctx.lineWidth = Math.max(1, g.cell * 0.045);
+        ctx.lineWidth = Math.max(1.5, g.cell * 0.07);
         ctx.beginPath();
-        ctx.moveTo(x1, y1 - ctx.lineWidth);
-        ctx.lineTo(x2, y2 - ctx.lineWidth);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
         ctx.stroke();
         ctx.globalAlpha = 1;
       };
-      if (walls & WALL_N) draw(px, py, px + g.cell, py);
-      if (walls & WALL_W) draw(px, py, px, py + g.cell);
-      if (x === maze.cols - 1 && walls & WALL_E) draw(px + g.cell, py, px + g.cell, py + g.cell);
-      if (y === maze.rows - 1 && walls & WALL_S) draw(px, py + g.cell, px + g.cell, py + g.cell);
+      if (walls & WALL_N) draw(px, py, px + g.cellW, py);
+      if (walls & WALL_W) draw(px, py, px, py + g.cellH);
+      if (x === maze.cols - 1 && walls & WALL_E) draw(px + g.cellW, py, px + g.cellW, py + g.cellH);
+      if (y === maze.rows - 1 && walls & WALL_S) draw(px, py + g.cellH, px + g.cellW, py + g.cellH);
     }
   }
 
-  // Exit door: magenta chevron in a frame, pulsing ring.
+  // Exit door: a glowing magenta door frame — the single most visible shape on the
+  // board. Dark door slab, bright frame, pulsing outer glow, white chevron and a
+  // knob dot, so it reads as a door (not a play button) at any size.
   const pulse = 0.5 + 0.5 * Math.sin(now * 3.2);
+  const dw = g.cellW * 0.66;
+  const dh = g.cellH * 0.86;
+  const dx = ex - dw / 2;
+  const dy = ey - dh / 2;
+  ctx.strokeStyle = `rgba(255,45,122,${(0.35 + 0.3 * pulse).toFixed(3)})`;
+  ctx.lineWidth = Math.max(5, g.cell * 0.16);
+  ctx.strokeRect(dx - 3, dy - 3, dw + 6, dh + 6);
+  ctx.fillStyle = '#3D0A22';
+  ctx.fillRect(dx, dy, dw, dh);
   ctx.strokeStyle = COLORS.exit;
-  ctx.lineWidth = Math.max(2, g.cell * 0.08);
-  ctx.beginPath();
-  ctx.arc(ex, ey, g.cell * (0.3 + 0.1 * pulse), 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = COLORS.exit;
-  const cw = g.cell * 0.22;
-  const ch = g.cell * 0.3;
+  ctx.lineWidth = Math.max(3, g.cell * 0.09);
+  ctx.strokeRect(dx, dy, dw, dh);
+  ctx.strokeStyle = COLORS.exitSoft;
+  ctx.lineWidth = Math.max(1.5, g.cell * 0.04);
+  ctx.strokeRect(dx + dw * 0.16, dy + dh * 0.12, dw * 0.68, dh * 0.76);
+  ctx.fillStyle = '#FFFFFF';
+  const cw = dw * 0.2;
+  const ch = dh * 0.24;
   ctx.beginPath();
   ctx.moveTo(ex - cw, ey - ch);
-  ctx.lineTo(ex + cw * 0.4, ey);
+  ctx.lineTo(ex + cw * 0.7, ey);
   ctx.lineTo(ex - cw, ey + ch);
-  ctx.lineTo(ex - cw * 0.2, ey);
+  ctx.lineTo(ex - cw * 0.1, ey);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = COLORS.exitSoft;
   ctx.beginPath();
-  ctx.arc(ex + cw * 0.9, ey, Math.max(2, g.cell * 0.06), 0, Math.PI * 2);
+  ctx.arc(dx + dw * 0.82, ey, Math.max(2, g.cell * 0.06), 0, Math.PI * 2);
   ctx.fill();
 
   // Lantern light pool over everything near the player.
-  const lx = g.x + (pos.x + 0.5) * g.cell;
-  const ly = g.y + (pos.y + 0.5) * g.cell;
+  const lx = g.x + (pos.x + 0.5) * g.cellW;
+  const ly = g.y + (pos.y + 0.5) * g.cellH;
   const light = ctx.createRadialGradient(lx, ly, g.cell * 0.3, lx, ly, LANTERN_RADIUS * g.cell);
   light.addColorStop(0, 'rgba(255,214,120,0.20)');
   light.addColorStop(0.7, 'rgba(255,184,0,0.07)');
@@ -213,30 +245,60 @@ function drawMaze(ctx, world, now) {
 function drawMinimap(ctx, world) {
   const { maze } = world;
   const w = LAYOUT.minimap;
-  const h = LAYOUT.hudTop - 12;
+  const h = LAYOUT.hudTop - 10;
   const x0 = SCREEN.width - w - 16;
-  const y0 = 6;
+  const y0 = 5;
   panel(ctx, x0, y0, w, h);
+  // Map area leaves a legend strip along the panel's bottom edge.
+  const legendH = 15;
   const cw = (w - 12) / maze.cols;
-  const ch = (h - 12) / maze.rows;
+  const ch = (h - 12 - legendH) / maze.rows;
   const ox = x0 + 6;
   const oy = y0 + 6;
+  // Explored corridors: dark teal fill, then pale wall strokes on top, so the
+  // minimap reads as a maze map instead of a solid progress bar.
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
       if (!world.isExplored(x, y)) continue;
-      ctx.fillStyle = COLORS.teal;
-      ctx.fillRect(ox + x * cw, oy + y * ch, Math.max(1, cw - 0.5), Math.max(1, ch - 0.5));
+      ctx.fillStyle = COLORS.floorLit;
+      ctx.fillRect(ox + x * cw, oy + y * ch, cw, ch);
     }
   }
-  // Exit marker once its cell is known; player dot always.
+  ctx.strokeStyle = COLORS.wall;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let y = 0; y < maze.rows; y += 1) {
+    for (let x = 0; x < maze.cols; x += 1) {
+      if (!world.isExplored(x, y)) continue;
+      const walls = maze.walls[y * maze.cols + x];
+      const px = ox + x * cw;
+      const py = oy + y * ch;
+      if (walls & WALL_N) { ctx.moveTo(px, py); ctx.lineTo(px + cw, py); }
+      if (walls & WALL_W) { ctx.moveTo(px, py); ctx.lineTo(px, py + ch); }
+      if (x === maze.cols - 1 && walls & WALL_E) { ctx.moveTo(px + cw, py); ctx.lineTo(px + cw, py + ch); }
+      if (y === maze.rows - 1 && walls & WALL_S) { ctx.moveTo(px, py + ch); ctx.lineTo(px + cw, py + ch); }
+    }
+  }
+  ctx.stroke();
+  // Exit marker once its cell is known (magenta square); player is a cyan dot.
   if (world.isExplored(maze.exit.x, maze.exit.y)) {
     ctx.fillStyle = COLORS.exit;
     ctx.fillRect(ox + maze.exit.x * cw - 1, oy + maze.exit.y * ch - 1, cw + 2, ch + 2);
   }
-  ctx.fillStyle = COLORS.gold;
+  ctx.fillStyle = COLORS.cyan;
   ctx.beginPath();
-  ctx.arc(ox + (world.pos.x + 0.5) * cw, oy + (world.pos.y + 0.5) * ch, 3, 0, Math.PI * 2);
+  ctx.arc(ox + (world.pos.x + 0.5) * cw, oy + (world.pos.y + 0.5) * ch, 3.5, 0, Math.PI * 2);
   ctx.fill();
+  // Legend: cyan dot = you, magenta square = exit door.
+  const ly = y0 + h - legendH / 2 - 1;
+  ctx.fillStyle = COLORS.cyan;
+  ctx.beginPath();
+  ctx.arc(ox + 4, ly, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  text(ctx, 'YOU', ox + 12, ly, 10, COLORS.textDim, 'left', 700);
+  ctx.fillStyle = COLORS.exit;
+  ctx.fillRect(ox + 52, ly - 4, 8, 8);
+  text(ctx, 'EXIT DOOR', ox + 64, ly, 10, COLORS.textDim, 'left', 700);
 }
 
 function drawHud(ctx, world) {
@@ -247,18 +309,18 @@ function drawHud(ctx, world) {
   ctx.fillRect(0, LAYOUT.hudTop - 2, SCREEN.width, 2);
   ctx.fillRect(0, SCREEN.height - LAYOUT.hudBottom, SCREEN.width, 2);
 
-  text(ctx, 'TIME', 24, 18, 13, COLORS.textDim, 'left', 700);
-  text(ctx, fmtTime(world.time), 24, 44, 26, COLORS.text, 'left', 700);
-  text(ctx, 'STEPS', 150, 18, 13, COLORS.textDim, 'left', 700);
-  text(ctx, String(world.steps), 150, 44, 26, COLORS.text, 'left', 700);
-  text(ctx, 'EMBERS', 262, 18, 13, COLORS.textDim, 'left', 700);
-  text(ctx, `${world.embersTaken} / ${world.embers.length}`, 262, 44, 26, COLORS.goldSoft, 'left', 700);
+  text(ctx, 'TIME', 24, 26, 14, COLORS.textDim, 'left', 700);
+  text(ctx, fmtTime(world.time), 24, 58, 30, COLORS.text, 'left', 700);
+  text(ctx, 'STEPS', 160, 26, 14, COLORS.textDim, 'left', 700);
+  text(ctx, String(world.steps), 160, 58, 30, COLORS.text, 'left', 700);
+  text(ctx, 'EMBERS', 282, 26, 14, COLORS.textDim, 'left', 700);
+  text(ctx, `${world.embersTaken} / ${world.embers.length}`, 282, 58, 30, COLORS.goldSoft, 'left', 700);
 
-  text(ctx, 'LUMEN MAZE', SCREEN.width / 2, 24, 24, COLORS.teal, 'center', 800);
-  text(ctx, `LEVEL ${world.level} OF 5   ·   PAR ${fmtTime(world.spec.par)}`, SCREEN.width / 2, 50, 14, COLORS.textDim, 'center', 600);
+  text(ctx, 'LUMEN MAZE', SCREEN.width / 2, 34, 28, COLORS.teal, 'center', 800);
+  text(ctx, `LEVEL ${world.level} OF 5   ·   PAR ${fmtTime(world.spec.par)}`, SCREEN.width / 2, 66, 15, COLORS.textDim, 'center', 600);
 
   const best = world.best[world.levelIndex];
-  text(ctx, best ? `BEST ${fmtTime(best.time)}` : 'NO BEST YET', SCREEN.width - LAYOUT.minimap - 32, 44, 15, COLORS.textDim, 'right', 600);
+  text(ctx, best ? `BEST ${fmtTime(best.time)}` : 'NO BEST YET', SCREEN.width - LAYOUT.minimap - 32, 58, 16, COLORS.textDim, 'right', 600);
   drawMinimap(ctx, world);
 
   text(ctx, 'ARROWS / WASD  walk      CLICK  walk there      R  restart      P  pause      M  sound', SCREEN.width / 2, SCREEN.height - LAYOUT.hudBottom / 2, 14, COLORS.textDim, 'center', 600);
@@ -268,23 +330,23 @@ function drawTitle(ctx, world, now) {
   drawMaze(ctx, world, now);
   ctx.fillStyle = 'rgba(5,7,11,0.6)';
   ctx.fillRect(0, 0, SCREEN.width, SCREEN.height);
-  const w = 640;
-  const h = 380;
+  const w = 700;
+  const h = 400;
   const x = (SCREEN.width - w) / 2;
   const y = (SCREEN.height - h) / 2;
   panel(ctx, x, y, w, h);
-  text(ctx, 'LUMEN MAZE', SCREEN.width / 2, y + 62, 52, COLORS.teal, 'center', 800);
-  text(ctx, 'Carry the lantern. Etch the map. Reach the magenta door.', SCREEN.width / 2, y + 106, 17, COLORS.text, 'center', 600);
+  text(ctx, 'LUMEN MAZE', SCREEN.width / 2, y + 64, 58, COLORS.teal, 'center', 800);
+  text(ctx, 'Carry the lantern. Etch the map. Reach the magenta door.', SCREEN.width / 2, y + 112, 20, COLORS.text, 'center', 700);
   const lines = [
     'Your lantern lights the corridors around you, and every',
     'step etches the map in teal. Hunt the gold embers, beat',
     'the par time, and step through the exit door.',
   ];
-  lines.forEach((line, i) => text(ctx, line, SCREEN.width / 2, y + 148 + i * 24, 15, COLORS.textDim, 'center', 500));
-  text(ctx, 'ARROWS / WASD — walk        CLICK — walk there', SCREEN.width / 2, y + 248, 16, COLORS.goldSoft, 'center', 700);
-  text(ctx, 'ENTER — start        1–5 — choose level', SCREEN.width / 2, y + 278, 16, COLORS.goldSoft, 'center', 700);
+  lines.forEach((line, i) => text(ctx, line, SCREEN.width / 2, y + 154 + i * 28, 18, COLORS.textBody, 'center', 600));
+  text(ctx, 'ARROWS / WASD — walk        CLICK — walk there', SCREEN.width / 2, y + 262, 18, COLORS.goldSoft, 'center', 700);
+  text(ctx, 'ENTER — start        1–5 — choose level', SCREEN.width / 2, y + 294, 18, COLORS.goldSoft, 'center', 700);
   const blink = Math.sin(now * 3) > -0.2;
-  if (blink) text(ctx, 'PRESS ENTER', SCREEN.width / 2, y + 332, 20, COLORS.text, 'center', 800);
+  if (blink) text(ctx, 'PRESS ENTER', SCREEN.width / 2, y + 350, 22, COLORS.text, 'center', 800);
 }
 
 function drawWin(ctx, world, now) {

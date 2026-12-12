@@ -6,21 +6,24 @@ export const SCREEN = { width: 1280, height: 720 };
 
 /** Layout bands inside the logical screen. */
 export const LAYOUT = {
-  hudTop: 68, // height of the top HUD bar
+  hudTop: 96, // height of the top HUD bar (tall enough for a legible minimap + legend)
   hudBottom: 44, // height of the bottom hint bar
-  mazeMargin: 24, // breathing room around the maze board
-  minimap: 168, // minimap panel width in the top-right HUD
+  mazeMargin: 8, // breathing room around the maze board — the board fills the frame
+  minimap: 204, // minimap panel width in the top-right HUD
 };
 
 export const COLORS = {
   bg: '#0B0D12',
   panel: '#12161F',
-  panelEdge: '#232B3D',
+  panelEdge: '#2E3B5C',
   floorDark: '#0E1420',
-  floorSeen: '#0F3D3A',
-  floorLit: '#14665C',
-  wall: '#39466B',
-  wallTop: '#5A6FA6',
+  floorSeen: '#0A2E2C',
+  floorLit: '#0E4A44',
+  wall: '#A8BFF5',
+  wallTop: '#E4ECFF',
+  boardEdge: '#5F7CC9',
+  cyan: '#37E6FF',
+  textBody: '#D8E4FA',
   teal: '#00D4AA',
   gold: '#FFB800',
   goldSoft: '#FFD76A',
