@@ -19,10 +19,10 @@ export const COLORS = {
   floorDark: '#0E1420',
   floorSeen: '#0A2E2C',
   floorLit: '#0E4A44',
+  floorGlow: '#1E7F68', // lantern-heart floor colour; per-cell brightness falls off to floorSeen
   wall: '#A8BFF5',
   wallTop: '#E4ECFF',
   boardEdge: '#5F7CC9',
-  cyan: '#37E6FF',
   textBody: '#D8E4FA',
   teal: '#00D4AA',
   gold: '#FFB800',
@@ -48,12 +48,16 @@ export const BEACON_RADIUS = 2.2;
 
 /**
  * The five levels: maze size in cells, the seed offset that shapes each maze, the par time
- * in seconds a clean run should beat, and how many embers hide in the corridors.
+ * in seconds a clean run should beat, and how many embers hide in the corridors. Each par
+ * is derived from that level's shipped (seed 7) solution length: solution steps at player
+ * speed, plus a 25% margin for turns, rounded up to the nearest 5 seconds — so par sits
+ * just above a flawless run (level 1: 104 steps ≈ 20s clean, par 25s) instead of floating
+ * at double the best time.
  */
 export const LEVELS = [
-  { cols: 15, rows: 11, seed: 101, par: 45, embers: 3 },
-  { cols: 19, rows: 13, seed: 202, par: 70, embers: 4 },
-  { cols: 23, rows: 15, seed: 303, par: 100, embers: 5 },
-  { cols: 27, rows: 17, seed: 404, par: 135, embers: 6 },
-  { cols: 31, rows: 19, seed: 505, par: 175, embers: 7 },
+  { cols: 15, rows: 11, seed: 101, par: 25, embers: 3 },
+  { cols: 19, rows: 13, seed: 202, par: 20, embers: 4 },
+  { cols: 23, rows: 15, seed: 303, par: 15, embers: 5 },
+  { cols: 27, rows: 17, seed: 404, par: 30, embers: 6 },
+  { cols: 31, rows: 19, seed: 505, par: 25, embers: 7 },
 ];

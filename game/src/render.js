@@ -14,6 +14,22 @@ export const SCREEN_WIN = 'win';
 
 const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 
+/** Parse a #RRGGBB colour into an [r, g, b] triple (parsed once, blended per cell). */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+
+const FLOOR_SEEN_RGB = hexRgb(COLORS.floorSeen);
+const FLOOR_GLOW_RGB = hexRgb(COLORS.floorGlow);
+
+/** Blend two rgb triples; t=0 gives a, t=1 gives b. */
+function mixRgb(a, b, t) {
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
 /**
  * Board geometry for a maze: cell size and the board's top-left corner, centred.
  * Cells stretch wider than tall so the board fills the frame width instead of
@@ -76,25 +92,39 @@ function drawMaze(ctx, world, now) {
   const g = boardGeometry(maze);
   const pos = world.pos;
 
-  // Board backdrop with a bright footprint outline, so the maze's full extent reads
-  // against the page background even before a single corridor is explored.
+  // Board backdrop, so the maze's full extent reads against the page background even
+  // before a single corridor is explored. Everything maze-shaped is clipped to this
+  // backdrop rect: the lantern pool, the exit beacon and the door's pulse glow all stop
+  // at the board frame instead of bleeding into the margins. The bright footprint
+  // outline is stroked after the clip is released, so the frame stays crisp on top.
   ctx.fillStyle = COLORS.floorDark;
   ctx.fillRect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
-  ctx.strokeStyle = COLORS.boardEdge;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
+  ctx.clip();
 
-  // Floors: lit near the lantern, etched teal where explored, dark elsewhere.
-  // Unexplored cells get a faint centre dot so the dark board still separates
-  // from the black page around it.
+  // Lantern brightness at a cell: radial falloff from the player's pixel position,
+  // smoothstepped so the lit pool fades out round instead of ending in a hard
+  // rectangular block. 1 at the lantern's heart, 0 at the radius edge — where the
+  // colour lands exactly on the etched-teal of explored cells beyond it.
+  const radiusPx = LANTERN_RADIUS * g.cell;
+  const lightAt = (x, y) => {
+    const d = Math.hypot((x - pos.x) * g.cellW, (y - pos.y) * g.cellH) / radiusPx;
+    const fall = Math.max(0, 1 - d);
+    return fall * fall * (3 - 2 * fall);
+  };
+
+  // Floors: brightness follows the lantern falloff, etched teal where explored,
+  // dark elsewhere. Unexplored cells get a faint centre dot so the dark board
+  // still separates from the black page around it.
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
       const px = g.x + x * g.cellW;
       const py = g.y + y * g.cellH;
-      const dist = Math.hypot(x - pos.x, y - pos.y);
-      if (dist <= LANTERN_RADIUS) {
-        const t = 1 - dist / LANTERN_RADIUS;
-        ctx.fillStyle = t > 0.55 ? COLORS.floorLit : COLORS.floorSeen;
+      const light = lightAt(x, y);
+      if (light > 0) {
+        ctx.fillStyle = mixRgb(FLOOR_SEEN_RGB, FLOOR_GLOW_RGB, light);
         ctx.fillRect(px, py, g.cellW, g.cellH);
       } else if (world.isExplored(x, y)) {
         ctx.fillStyle = COLORS.floorSeen;
@@ -145,39 +175,42 @@ function drawMaze(ctx, world, now) {
   // Walls: thick pale lines with a near-white core, drawn where the map is known
   // (explored or lit) so the dark stays dark. The wall colour is far lighter than
   // the corridor fill, so channels stay separate even at thumbnail size.
-  // Explored-but-unlit walls sit dimmer than lit ones, so the lantern pool reads
-  // as the bright heart of the board.
+  // Segments are collected into three brightness buckets (etched-dim, lantern edge,
+  // lantern heart) and each bucket is stroked as ONE path: a single stroke paints
+  // its overlaps once, so joints no longer show the bright alpha ticks that
+  // per-segment stroking left at every grid crossing. Dim buckets paint first.
   ctx.lineCap = 'square';
+  const buckets = [[], [], []];
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
-      const dist = Math.hypot(x - pos.x, y - pos.y);
-      if (dist > LANTERN_RADIUS && !world.isExplored(x, y)) continue;
-      const lit = dist <= LANTERN_RADIUS;
+      const light = lightAt(x, y);
+      if (light === 0 && !world.isExplored(x, y)) continue;
+      const bucket = buckets[light >= 0.45 ? 2 : light > 0 ? 1 : 0];
       const walls = maze.walls[y * maze.cols + x];
       const px = g.x + x * g.cellW;
       const py = g.y + y * g.cellH;
-      const draw = (x1, y1, x2, y2) => {
-        ctx.globalAlpha = lit ? 1 : 0.7;
-        ctx.strokeStyle = COLORS.wall;
-        ctx.lineWidth = Math.max(4, g.cell * 0.18);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-        ctx.strokeStyle = COLORS.wallTop;
-        ctx.lineWidth = Math.max(1.5, g.cell * 0.07);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      };
-      if (walls & WALL_N) draw(px, py, px + g.cellW, py);
-      if (walls & WALL_W) draw(px, py, px, py + g.cellH);
-      if (x === maze.cols - 1 && walls & WALL_E) draw(px + g.cellW, py, px + g.cellW, py + g.cellH);
-      if (y === maze.rows - 1 && walls & WALL_S) draw(px, py + g.cellH, px + g.cellW, py + g.cellH);
+      if (walls & WALL_N) bucket.push([px, py, px + g.cellW, py]);
+      if (walls & WALL_W) bucket.push([px, py, px, py + g.cellH]);
+      if (x === maze.cols - 1 && walls & WALL_E) bucket.push([px + g.cellW, py, px + g.cellW, py + g.cellH]);
+      if (y === maze.rows - 1 && walls & WALL_S) bucket.push([px, py + g.cellH, px + g.cellW, py + g.cellH]);
     }
   }
+  const bucketAlpha = [0.7, 0.85, 1];
+  buckets.forEach((segments, i) => {
+    if (segments.length === 0) return;
+    ctx.globalAlpha = bucketAlpha[i];
+    ctx.strokeStyle = COLORS.wall;
+    ctx.lineWidth = Math.max(4, g.cell * 0.18);
+    ctx.beginPath();
+    for (const [x1, y1, x2, y2] of segments) { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); }
+    ctx.stroke();
+    ctx.strokeStyle = COLORS.wallTop;
+    ctx.lineWidth = Math.max(1.5, g.cell * 0.07);
+    ctx.beginPath();
+    for (const [x1, y1, x2, y2] of segments) { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  });
 
   // Exit door: a glowing magenta door frame — the single most visible shape on the
   // board. Dark door slab, bright frame, pulsing outer glow, white chevron and a
@@ -239,6 +272,12 @@ function drawMaze(ctx, world, now) {
   ctx.arc(lx + notch[0] * g.cell * 0.3, ly + notch[1] * g.cell * 0.3, g.cell * 0.09, 0, Math.PI * 2);
   ctx.fill();
 
+  // Release the board clip and stroke the footprint outline over the clipped glows.
+  ctx.restore();
+  ctx.strokeStyle = COLORS.boardEdge;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(g.x - 6, g.y - 6, g.width + 12, g.height + 12);
+
   return g;
 }
 
@@ -286,7 +325,8 @@ function drawMinimap(ctx, world) {
   ctx.stroke();
   // Exit marker (magenta square) only once the door is truly found: its cell etched
   // AND at least one corridor into it known, so lantern light bleeding through a
-  // wall never gives the exit away early. Player is a cyan dot.
+  // wall never gives the exit away early. The player dot is gold, matching the
+  // lantern-bearer on the main board, with a dark rim so it pops on the teal fill.
   const exitFound = world.isExplored(maze.exit.x, maze.exit.y)
     && DIRS.some((dir) => canStep(maze, maze.exit.x, maze.exit.y, dir)
       && world.isExplored(maze.exit.x + dir.dx, maze.exit.y + dir.dy));
@@ -294,16 +334,19 @@ function drawMinimap(ctx, world) {
     ctx.fillStyle = COLORS.exit;
     ctx.fillRect(ox + maze.exit.x * cw - 1, oy + maze.exit.y * ch - 1, cw + 2, ch + 2);
   }
-  ctx.fillStyle = COLORS.cyan;
-  ctx.beginPath();
-  ctx.arc(ox + (world.pos.x + 0.5) * cw, oy + (world.pos.y + 0.5) * ch, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-  // Legend: cyan dot = you, magenta square = exit door.
+  const drawPlayerDot = (cx, cy) => {
+    ctx.fillStyle = COLORS.gold;
+    ctx.strokeStyle = '#14100A';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  };
+  drawPlayerDot(ox + (world.pos.x + 0.5) * cw, oy + (world.pos.y + 0.5) * ch);
+  // Legend: gold dot = you (the lantern-bearer), magenta square = exit door.
   const ly = y0 + h - legendH / 2 - 1;
-  ctx.fillStyle = COLORS.cyan;
-  ctx.beginPath();
-  ctx.arc(ox + 4, ly, 3.5, 0, Math.PI * 2);
-  ctx.fill();
+  drawPlayerDot(ox + 4, ly);
   text(ctx, 'YOU', ox + 12, ly, 10, COLORS.textDim, 'left', 700);
   ctx.fillStyle = COLORS.exit;
   ctx.fillRect(ox + 52, ly - 4, 8, 8);
@@ -405,7 +448,11 @@ export function draw(ctx, world, screen, now) {
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, SCREEN.width, SCREEN.height);
   if (screen === SCREEN_TITLE) {
+    // The HUD bars draw over the title's dimmed maze too, so the frame's top and
+    // bottom bands carry the same time/steps/minimap/controls furniture as play
+    // instead of sitting as dead black margins around the title panel.
     drawTitle(ctx, world, now);
+    drawHud(ctx, world);
     return;
   }
   if (screen === SCREEN_WIN) {
