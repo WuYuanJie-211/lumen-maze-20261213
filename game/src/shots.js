@@ -34,12 +34,41 @@ function autopilotCell(world) {
   return cells.length > 0 ? cells[0] : null;
 }
 
+/**
+ * The win scene's autopilot: hunt every ember first (nearest by corridor distance,
+ * routing around the exit cell so the run cannot end early), then step through the
+ * door. The victory frame therefore shows a full ember count, and the etched-map
+ * percentage beside it is the run's real explored share.
+ */
+function emberHuntCell(world) {
+  const { maze } = world;
+  const at = world.player.cell;
+  const exitIndex = maze.exit.y * maze.cols + maze.exit.x;
+  const { dist } = bfs(maze, at.x, at.y, exitIndex);
+  let target = null;
+  let targetDist = Infinity;
+  for (const ember of world.embers) {
+    if (ember.taken) continue;
+    const d = dist[ember.y * maze.cols + ember.x];
+    if (d < targetDist) {
+      targetDist = d;
+      target = ember;
+    }
+  }
+  if (!target) {
+    const cells = route(maze, at.x, at.y, maze.exit.x, maze.exit.y);
+    return cells.length > 0 ? cells[0] : null;
+  }
+  const cells = route(maze, at.x, at.y, target.x, target.y, exitIndex);
+  return cells.length > 0 ? cells[0] : null;
+}
+
 /** Walk the autopilot until `done(world)` or the step budget runs out. */
-function playUntil(world, done, budget) {
+function playUntil(world, done, budget, nextCell = autopilotCell) {
   for (let i = 0; i < budget; i += 1) {
     if (done(world)) return;
     if (world.player.glide >= 1 && world.path.length === 0) {
-      const next = autopilotCell(world);
+      const next = nextCell(world);
       if (next) {
         const dir = openDirs(world.maze, world.player.cell.x, world.player.cell.y)
           .find((d) => world.player.cell.x + d.dx === next.x && world.player.cell.y + d.dy === next.y);
@@ -61,16 +90,21 @@ export function stageShot(name, world) {
     return SCREEN_TITLE;
   }
   if (name === 'win') {
-    playUntil(world, (w) => w.won, 60 * 240);
+    playUntil(world, (w) => w.won, 60 * 240, emberHuntCell);
     return SCREEN_WIN;
   }
   if (name === 'fork') {
     playUntil(world, (w) => {
       const at = w.player.cell;
-      if (w.steps < 40 || w.player.glide < 1 || w.won) return false;
+      if (w.steps < 25 || w.player.glide < 1 || w.won) return false;
       // A real decision point: three or more ways on, part of the map still dark,
-      // and the exit not yet in reach. (Neighbours are always etched by the lantern,
-      // so the dark remainder is judged by the whole map, not the adjacent cells.)
+      // and the exit not yet in reach — its cell still unetched, so the minimap
+      // honestly shows a partial map with no exit marker. (Neighbours are always
+      // etched by the lantern, so the dark remainder is judged by the whole map,
+      // not the adjacent cells.) The explored floor keeps this frame further along
+      // than the mid frame, so the four shots read as one run's progress.
+      if (w.isExplored(w.maze.exit.x, w.maze.exit.y)) return false;
+      if (w.exploredCount < w.explored.length * 0.57) return false;
       const dirs = openDirs(w.maze, at.x, at.y);
       const darkShare = 1 - w.exploredCount / w.explored.length;
       const exitDist = Math.abs(at.x - w.maze.exit.x) + Math.abs(at.y - w.maze.exit.y);
@@ -78,7 +112,10 @@ export function stageShot(name, world) {
     }, 60 * 240);
     return SCREEN_PLAY;
   }
-  // mid: explore until a good share of the map is etched but the exit is still ahead.
-  playUntil(world, (w) => w.steps >= 24 && w.exploredCount >= w.explored.length * 0.45, 60 * 240);
+  // mid: explore until a good share of the map is etched but the exit is still ahead
+  // and its cell unetched, so the minimap reads as a half-drawn map.
+  playUntil(world, (w) => w.steps >= 20
+    && w.exploredCount >= w.explored.length * 0.44
+    && !w.isExplored(w.maze.exit.x, w.maze.exit.y), 60 * 240);
   return SCREEN_PLAY;
 }

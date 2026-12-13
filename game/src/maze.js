@@ -81,8 +81,10 @@ export function openDirs(maze, x, y) {
 /**
  * Breadth-first search from (sx, sy). Returns the distance grid (Infinity when unreachable)
  * and the parent grid, so any route back to the source can be walked cell by cell.
+ * `blocked` optionally names one cell index the search may not enter (the screenshot
+ * autopilot uses it to hunt embers without stepping through the exit and ending the run).
  */
-export function bfs(maze, sx, sy) {
+export function bfs(maze, sx, sy, blocked = -1) {
   const dist = new Float64Array(maze.cols * maze.rows).fill(Infinity);
   const parent = new Int32Array(maze.cols * maze.rows).fill(-1);
   const queue = [sy * maze.cols + sx];
@@ -94,7 +96,7 @@ export function bfs(maze, sx, sy) {
     for (const dir of DIRS) {
       if (!canStep(maze, x, y, dir)) continue;
       const next = (y + dir.dy) * maze.cols + (x + dir.dx);
-      if (dist[next] !== Infinity) continue;
+      if (next === blocked || dist[next] !== Infinity) continue;
       dist[next] = dist[index] + 1;
       parent[next] = index;
       queue.push(next);
@@ -104,8 +106,8 @@ export function bfs(maze, sx, sy) {
 }
 
 /** The route from (sx, sy) to (tx, ty) as a list of cells, start excluded, target included. */
-export function route(maze, sx, sy, tx, ty) {
-  const { dist, parent } = bfs(maze, sx, sy);
+export function route(maze, sx, sy, tx, ty, blocked = -1) {
+  const { dist, parent } = bfs(maze, sx, sy, blocked);
   const target = ty * maze.cols + tx;
   if (dist[target] === Infinity) return [];
   const cells = [];

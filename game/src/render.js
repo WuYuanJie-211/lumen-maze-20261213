@@ -5,7 +5,7 @@
 // shape is big enough to read at thumbnail size.
 
 import { BEACON_RADIUS, COLORS, LANTERN_RADIUS, LAYOUT, SCREEN } from './config.js';
-import { WALL_E, WALL_N, WALL_S, WALL_W } from './maze.js';
+import { canStep, DIRS, WALL_E, WALL_N, WALL_S, WALL_W } from './maze.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -255,8 +255,9 @@ function drawMinimap(ctx, world) {
   const ch = (h - 12 - legendH) / maze.rows;
   const ox = x0 + 6;
   const oy = y0 + 6;
-  // Explored corridors: dark teal fill, then pale wall strokes on top, so the
-  // minimap reads as a maze map instead of a solid progress bar.
+  // Fog of war: only explored cells are drawn, so the minimap fills in as the
+  // lantern etches the maze and the dark remainder stays blank. Explored corridors
+  // get a teal fill; wall strokes sit on top so it reads as a maze map, not a bar.
   for (let y = 0; y < maze.rows; y += 1) {
     for (let x = 0; x < maze.cols; x += 1) {
       if (!world.isExplored(x, y)) continue;
@@ -264,6 +265,9 @@ function drawMinimap(ctx, world) {
       ctx.fillRect(ox + x * cw, oy + y * ch, cw, ch);
     }
   }
+  // A wall segment is drawn only where both cells sharing it are explored (or on
+  // the maze's outer boundary): boundary walls of the etched region would otherwise
+  // sketch the shape of cells still in the dark and make the map look pre-drawn.
   ctx.strokeStyle = COLORS.wall;
   ctx.lineWidth = 1.4;
   ctx.beginPath();
@@ -273,15 +277,20 @@ function drawMinimap(ctx, world) {
       const walls = maze.walls[y * maze.cols + x];
       const px = ox + x * cw;
       const py = oy + y * ch;
-      if (walls & WALL_N) { ctx.moveTo(px, py); ctx.lineTo(px + cw, py); }
-      if (walls & WALL_W) { ctx.moveTo(px, py); ctx.lineTo(px, py + ch); }
+      if ((walls & WALL_N) && (y === 0 || world.isExplored(x, y - 1))) { ctx.moveTo(px, py); ctx.lineTo(px + cw, py); }
+      if ((walls & WALL_W) && (x === 0 || world.isExplored(x - 1, y))) { ctx.moveTo(px, py); ctx.lineTo(px, py + ch); }
       if (x === maze.cols - 1 && walls & WALL_E) { ctx.moveTo(px + cw, py); ctx.lineTo(px + cw, py + ch); }
       if (y === maze.rows - 1 && walls & WALL_S) { ctx.moveTo(px, py + ch); ctx.lineTo(px + cw, py + ch); }
     }
   }
   ctx.stroke();
-  // Exit marker once its cell is known (magenta square); player is a cyan dot.
-  if (world.isExplored(maze.exit.x, maze.exit.y)) {
+  // Exit marker (magenta square) only once the door is truly found: its cell etched
+  // AND at least one corridor into it known, so lantern light bleeding through a
+  // wall never gives the exit away early. Player is a cyan dot.
+  const exitFound = world.isExplored(maze.exit.x, maze.exit.y)
+    && DIRS.some((dir) => canStep(maze, maze.exit.x, maze.exit.y, dir)
+      && world.isExplored(maze.exit.x + dir.dx, maze.exit.y + dir.dy));
+  if (exitFound) {
     ctx.fillStyle = COLORS.exit;
     ctx.fillRect(ox + maze.exit.x * cw - 1, oy + maze.exit.y * ch - 1, cw + 2, ch + 2);
   }
@@ -339,8 +348,8 @@ function drawTitle(ctx, world, now) {
   text(ctx, 'Carry the lantern. Etch the map. Reach the magenta door.', SCREEN.width / 2, y + 112, 20, COLORS.text, 'center', 700);
   const lines = [
     'Your lantern lights the corridors around you, and every',
-    'step etches the map in teal. Hunt the gold embers, beat',
-    'the par time, and step through the exit door.',
+    'step etches the map in teal. Step through the exit door',
+    'to finish — gold embers are bonus score on the way.',
   ];
   lines.forEach((line, i) => text(ctx, line, SCREEN.width / 2, y + 154 + i * 28, 18, COLORS.textBody, 'center', 600));
   text(ctx, 'ARROWS / WASD — walk        CLICK — walk there', SCREEN.width / 2, y + 262, 18, COLORS.goldSoft, 'center', 700);
